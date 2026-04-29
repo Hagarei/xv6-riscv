@@ -680,4 +680,122 @@ procdump(void)
     printf("%d %s %s", p->pid, state, p->name);
     printf("\n");
   }
+
+}
+/*
+ * This function performs a direct process-to-process context switch, 
+ * bypassing the standard scheduler to allow efficient PID-based handoff.
+ * To comply with the "no struct modification" rule, we reuse the existing 
+ * 'chan' field to store the target PID (casted to void*).
+ */
+
+int
+co_yield_proc(int target_pid, int value)
+{
+  struct proc *p = myproc();
+  struct proc *target = 0;
+  struct proc *pp;
+
+  if (target_pid <= 0)
+    return -1;
+
+  if (target_pid == p->pid)
+    return -1;
+
+  // Find target process by PID.
+  for (pp = proc; pp < &proc[NPROC]; pp++) {
+    acquire(&pp->lock);
+
+    if (pp->pid == target_pid &&
+        pp->state != UNUSED &&
+        pp->state != ZOMBIE &&
+        pp->killed == 0) {
+      target = pp;
+      break;
+    }
+
+    release(&pp->lock);
+  }
+
+  if (target == 0)
+    return -1;
+
+  /*
+   * Case 1:
+   * The target process is already sleeping inside co_yield
+   * and is waiting for the current process.
+   *
+   * In this case, we do a direct process-to-process switch.
+   */
+  if (target->state == SLEEPING && target->chan == (void*)(uint64)p->pid) {
+    struct cpu *c = mycpu();
+
+    // Pass value to target as the return value of its co_yield.
+    target->trapframe->a0 = value;
+
+    // Current process now waits for the target to yield back.
+    // Reusing p->chan to store the target PID to avoid adding new fields to struct proc.
+    p->chan = (void*)(uint64)target_pid; 
+    p->state = SLEEPING;
+
+    // Target becomes the running process directly.
+    target->chan = 0;
+    target->state = RUNNING;
+    c->proc = target;
+
+    /*
+     * Direct context switch:
+     * save current process context and jump to target context,
+     * without going through scheduler().
+     *
+     * We are holding target->lock here. This matches the normal xv6
+     * convention: a process resumes from sched() while holding its own lock.
+     */
+ 
+    swtch(&p->context, &target->context);
+
+    /*
+     * We get here when another process switches directly back to us.
+     * At that point, our own lock is held by the yielding process.
+     */
+    c->proc = p;
+
+    p->chan = 0;
+int ret = p->trapframe->a0;
+
+if (holding(&p->lock))
+  release(&p->lock);
+
+if (killed(p))
+  return -1;
+
+return ret;
+  }
+
+  /*
+   * Case 2:
+   * The target is not ready yet.
+   * So the current process goes to sleep and waits until the target
+   * calls co_yield back to it.
+   */
+  release(&target->lock);
+
+  acquire(&p->lock);
+  // Reusing p->chan to store the target PID to avoid adding new fields to struct proc.
+  p->chan = (void*)(uint64)target_pid;
+  p->trapframe->a0 = value;
+  p->state = SLEEPING;
+
+  sched();
+
+p->chan = 0;
+int ret = p->trapframe->a0;
+
+if (holding(&p->lock))
+  release(&p->lock);
+
+if (killed(p))
+  return -1;
+
+return ret;
 }

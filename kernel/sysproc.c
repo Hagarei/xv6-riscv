@@ -89,3 +89,21 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64
+sys_memsize(void)
+{
+  struct proc *p = myproc();
+  return p->sz;
+}
+uint64
+sys_co_yield(void)
+{
+  int pid;
+  int value;
+
+  argint(0, &pid);
+  argint(1, &value);
+
+  return co_yield_proc(pid, value);
+}
